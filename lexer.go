@@ -64,7 +64,12 @@ func Lex(src string) []Token {
 			for i < len(runes) && isIdentPart(runes[i]) {
 				i++
 			}
-			tokens = append(tokens, Token{Kind: Ident, Text: string(runes[start:i])})
+			word := string(runes[start:i])
+			kind := Ident
+			if isKeyword(word) {
+				kind = Keyword
+			}
+			tokens = append(tokens, Token{Kind: kind, Text: word})
 
 		case isDigit(r):
 			start := i
