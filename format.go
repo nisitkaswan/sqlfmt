@@ -19,11 +19,16 @@ const indent = "  "
 // whitespace between tokens and the case of keywords change. The result has
 // no trailing newline.
 //
+// Text it does not fully understand is left as it was written. In
+// particular it never puts whitespace inside an operator, a placeholder or
+// a literal it does not recognise, so "a::int", "b->>'k'" and "E'x'" come
+// out unchanged.
+//
 // The input is expected to be valid UTF-8. A byte that is not comes out as
 // the Unicode replacement character U+FFFD.
 func Format(sql string) string {
 	var p printer
-	for _, tok := range Lex(sql) {
+	for _, tok := range lex(sql) {
 		p.write(tok)
 	}
 	return p.out.String()
@@ -62,15 +67,23 @@ type printer struct {
 	// prev is the token written last. last is the same, but skips
 	// comments: layout decisions look through comments.
 	prev, last Token
+
+	// prefixOp reports whether last is an operator with nothing to its
+	// left to apply to, such as the minus in "= -1". Such an operator
+	// belongs to what follows it.
+	prefixOp bool
 }
 
 // write appends token to the output, preceded by whatever belongs before it.
-func (p *printer) write(tok Token) {
-	brk := p.breakBefore(tok)
+func (p *printer) write(tok lexeme) {
+	brk := p.breakBefore(tok.Token)
 
 	switch {
 	case p.out.Len() == 0:
 		// Nothing goes before the first token.
+	case p.staysGlued(tok):
+		// Written together in the source, and not known to be safe to
+		// separate: no space and no line break.
 	case brk == clauseBreak:
 		p.newline(false)
 	case brk == indentedBreak:
@@ -89,7 +102,7 @@ func (p *printer) write(tok Token) {
 		p.out.WriteString(tok.Text)
 	}
 
-	p.update(tok)
+	p.update(tok.Token)
 }
 
 // newline starts a new output line.
@@ -150,6 +163,7 @@ func (p *printer) update(tok Token) {
 	if tok.Kind == Comment {
 		return
 	}
+	p.prefixOp = isKnownOperator(tok) && !endsOperand(p.last)
 	p.last = tok
 
 	switch {
@@ -195,26 +209,126 @@ var joinModifiers = map[string]struct{}{
 	"LEFT": {}, "RIGHT": {}, "INNER": {}, "FULL": {}, "CROSS": {},
 }
 
-// needsSpace reports whether a space belongs between two adjacent tokens.
-func needsSpace(prev, cur Token) bool {
-	// Nothing follows an opening parenthesis or a dot directly: (a, u.id.
-	if isPunct(prev, "(") || isPunct(prev, ".") {
+// staysGlued reports whether cur must stay attached to the token before it.
+//
+// That is the case when the two were written with nothing between them and
+// the formatter cannot be sure they are separate tokens that tolerate
+// whitespace. Pulling such a pair apart could change what the SQL means:
+// "a::int" is a cast, "a : : int" is a syntax error.
+func (p *printer) staysGlued(cur lexeme) bool {
+	if !cur.glued {
 		return false
 	}
+	prev := p.prev
 
-	// These attach to whatever came before them: a, b) c; u.id.
-	if isPunct(cur, ",") || isPunct(cur, ")") || isPunct(cur, ";") || isPunct(cur, ".") {
+	switch {
+	case isPunct(prev, ","), isPunct(prev, ";"):
+		// A comma or a semicolon always ends what came before it.
 		return false
+
+	case isOperand(prev) && isOperand(cur.Token):
+		// Two operands never touch in SQL the formatter understands, so
+		// together they are something else: E'x', N'x', date'2024-01-01',
+		// 1st, col:field.
+		return true
+
+	case isKnownOperator(prev):
+		// A prefix operator belongs to its operand: -1, -(a + b). A
+		// binary one takes spaces on both sides.
+		return p.prefixOp && cur.Kind != Keyword
+
+	case isKnownOperator(cur.Token):
+		// The operator is a prefix one if nothing it could apply to
+		// comes before it, as in arr[-1].
+		return isUnknownOperator(prev) && !endsOperand(prev)
+
+	default:
+		// An operator the formatter does not know keeps whatever was
+		// attached to it: a::int, b->>'k', arr[1], U&'x'.
+		return isUnknownOperator(prev) || isUnknownOperator(cur.Token)
 	}
+}
 
-	// An opening parenthesis attaches to an identifier, which makes it a
-	// function call: count(. After a keyword or an operator it stands
-	// apart: IN (, * (.
-	if isPunct(cur, "(") && prev.Kind == Ident {
+// needsSpace reports whether a space belongs between prev and the token
+// cur that follows it.
+func needsSpace(prev Token, cur lexeme) bool {
+	switch {
+	case isPunct(prev, "("):
+		// Nothing follows an opening parenthesis directly: (a.
 		return false
+
+	case isPunct(prev, "."):
+		// Nor a dot: u.id. A number is the exception: it stays apart
+		// unless it was written attached, so that "1. 5" cannot turn
+		// into the single number "1.5".
+		return cur.Kind == Number && !cur.glued
+
+	case isPunct(cur.Token, ","), isPunct(cur.Token, ")"), isPunct(cur.Token, ";"):
+		// These attach to whatever came before them: a, b) c;
+		return false
+
+	case isPunct(cur.Token, "."):
+		// A dot attaches to the name before it: u.id. After a number it
+		// stays apart unless it was written attached, for the same
+		// reason as above. After anything else it starts a number: = .5
+		if prev.Kind == Number {
+			return !cur.glued
+		}
+		return !endsOperand(prev)
+
+	case isPunct(cur.Token, "("):
+		// An opening parenthesis attaches to an identifier, which makes
+		// it a function call: count(. After a keyword or an operator it
+		// stands apart: IN (, * (.
+		return prev.Kind != Ident
 	}
 
 	return true
+}
+
+// knownOperators are the operators the formatter understands well enough
+// to put a space on each side of. Any other operator is left attached to
+// whatever it was written attached to.
+var knownOperators = map[string]struct{}{
+	"=": {}, "<": {}, ">": {}, "<=": {}, ">=": {}, "<>": {}, "!=": {},
+	"+": {}, "-": {}, "*": {}, "/": {}, "%": {}, "||": {},
+}
+
+// isKnownOperator reports whether tok is one of the knownOperators.
+func isKnownOperator(tok Token) bool {
+	if tok.Kind != Operator {
+		return false
+	}
+	_, ok := knownOperators[tok.Text]
+	return ok
+}
+
+// isUnknownOperator reports whether tok is an operator that is not one of
+// the knownOperators.
+func isUnknownOperator(tok Token) bool {
+	return tok.Kind == Operator && !isKnownOperator(tok)
+}
+
+// isOperand reports whether tok is a value: a name, a number or a string.
+func isOperand(tok Token) bool {
+	return tok.Kind == Ident || tok.Kind == Number || tok.Kind == StringLit
+}
+
+// endsOperand reports whether tok can be the last token of a value, so
+// that an operator after it is a binary one: a - 1, f(x) - 1, arr[1] - 1,
+// NULL - 1, END - 1.
+func endsOperand(tok Token) bool {
+	switch {
+	case isOperand(tok), isPunct(tok, ")"), isOneOf(tok, valueKeywords):
+		return true
+	}
+	return tok.Kind == Operator && (tok.Text == "]" || tok.Text == "}")
+}
+
+// valueKeywords are the keywords that end a value: the literals, and the
+// END of a CASE expression.
+var valueKeywords = map[string]struct{}{
+	"NULL": {}, "TRUE": {}, "FALSE": {}, "END": {},
 }
 
 // isWord reports whether tok is the keyword word, ignoring case.

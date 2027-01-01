@@ -23,6 +23,9 @@ var keywords = map[string]struct{}{
 	// Aliases and ordering.
 	"AS": {}, "ASC": {}, "DESC": {},
 
+	// CASE expressions.
+	"CASE": {}, "WHEN": {}, "THEN": {}, "ELSE": {}, "END": {},
+
 	// Literals.
 	"NULL": {}, "TRUE": {}, "FALSE": {},
 }

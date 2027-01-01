@@ -59,6 +59,75 @@ func TestFormatSpacing(t *testing.T) {
 	}
 }
 
+// Syntax the formatter does not fully understand must come out as it was
+// written. Putting a space inside any of these would break the SQL.
+func TestFormatLeavesUnknownSyntaxAlone(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want string
+	}{
+		// Operators it does not know.
+		{"cast", "a::int", "a::int"},
+		{"cast of a parenthesised expression", "(a)::int", "(a)::int"},
+		{"array type", "a::int[]", "a::int[]"},
+		{"json arrows", "b->>'k'", "b->>'k'"},
+		{"spaced unknown operator keeps its spaces", "x <=> y", "x <=> y"},
+		{"glued unknown operator stays glued", "x<=>y", "x<=>y"},
+		{"shift", "a >> 2", "a >> 2"},
+		{"assignment operator", "b := 3", "b := 3"},
+		{"containment", "x @> y", "x @> y"},
+		{"subscript", "arr[1]", "arr[1]"},
+		{"negative subscript", "arr[-1]", "arr[-1]"},
+		{"operator after a subscript is binary", "arr[1]-1", "arr[1] - 1"},
+		{"bracketed name", "[my col]", "[my col]"},
+		{"odbc escape", "{d '2024-01-01'}", "{d '2024-01-01'}"},
+
+		// Placeholders and variables.
+		{"numbered placeholder", "id=$1", "id = $1"},
+		{"named placeholder", "id=:id", "id = :id"},
+		{"question mark", "id=?", "id = ?"},
+		{"question marks in a list", "in (?,?,?)", "IN (?, ?, ?)"},
+		{"variable", "id=@id", "id = @id"},
+		{"system variable", "@@version", "@@version"},
+		{"temporary table", "#tmp", "#tmp"},
+		{"format placeholder", "id = %s", "id = %s"},
+		{"name containing a dollar sign", "v$session", "v$session"},
+
+		// Literals.
+		{"exponent", "1e10", "1e10"},
+		{"signed exponent", "2.5E-3", "2.5E-3"},
+		{"hexadecimal", "0xFF", "0xFF"},
+		{"escape string", "E'a'", "E'a'"},
+		{"national string", "N'x'", "N'x'"},
+		{"hex string", "x'ff'", "x'ff'"},
+		{"unicode string", "U&'x'", "U&'x'"},
+		{"typed literal", "date'2024-01-01'", "date'2024-01-01'"},
+		{"dollar-quoted string", "$$it's   a  body$$", "$$it's   a  body$$"},
+		{"tagged dollar-quoted string", "$fn$ select  1 $fn$", "$fn$ select  1 $fn$"},
+
+		// A sign belongs to its operand; a binary operator is spaced.
+		{"negative number", "-1", "-1"},
+		{"negative number after an operator", "a = -1", "a = -1"},
+		{"subtraction", "a-1", "a - 1"},
+		{"subtracting a negative", "a - -1", "a - -1"},
+		{"negated parenthesis", "-(a+b)", "-(a + b)"},
+		{"operator and sign written together", "a=-1", "a=-1"},
+		{"sign after a keyword", "case when a then -1 else -2 end - 1", "CASE WHEN a THEN -1 ELSE -2 END - 1"},
+		{"format placeholder after a keyword", "case when a then %s else %s end", "CASE WHEN a THEN %s ELSE %s END"},
+		{"name in brackets that is a keyword", "[order]", "[order]"},
+		{"leading dot", "x=.5", "x = .5"},
+		{"a number stays apart from a dot it was apart from", "1 . 5", "1 . 5"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Format(tt.src); got != tt.want {
+				t.Errorf("Format(%q)\n got: %q\nwant: %q", tt.src, got, tt.want)
+			}
+		})
+	}
+}
+
 // lines joins its arguments with newlines, so an expected layout can be
 // written one output line per argument.
 func lines(l ...string) string {
@@ -186,6 +255,30 @@ func TestFormatLayout(t *testing.T) {
 			"  (SELECT max(x) FROM t),",
 			"  b",
 			"FROM u",
+		)},
+
+		// Names that look like keywords.
+		{"left and right as functions", "select left(name, 3), right(name, 2) from t", lines(
+			"SELECT",
+			"  left(name, 3),",
+			"  right(name, 2)",
+			"FROM t",
+		)},
+		{"keywords as column and table names", "select t.order, t.group from order.t where t.limit = 1", lines(
+			"SELECT",
+			"  t.order,",
+			"  t.group",
+			"FROM order.t",
+			"WHERE t.limit = 1",
+		)},
+		{"placeholders named like keywords", "select a from t where id = $1 and name = :name limit :limit offset :offset", lines(
+			"SELECT",
+			"  a",
+			"FROM t",
+			"WHERE id = $1",
+			"  AND name = :name",
+			"LIMIT :limit",
+			"OFFSET :offset",
 		)},
 
 		// Input that is not one complete statement.

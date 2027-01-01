@@ -31,6 +31,43 @@ func TestLexKeywords(t *testing.T) {
 		{"keyword inside a string", "'select'", []Token{{StringLit, "'select'"}}},
 		{"keyword inside a comment", "-- select", []Token{{Comment, "-- select"}}},
 
+		// A keyword next to a dot is a table or column name.
+		{"keyword after a dot", "t.order", []Token{
+			{Ident, "t"}, {Punct, "."}, {Ident, "order"},
+		}},
+		{"keyword before a dot", "order.id", []Token{
+			{Ident, "order"}, {Punct, "."}, {Ident, "id"},
+		}},
+		{"keyword before a dot, with spaces", "order . id", []Token{
+			{Ident, "order"}, {Punct, "."}, {Ident, "id"},
+		}},
+		{"a dot that starts a number does not count", "select .5", []Token{
+			{Keyword, "select"}, {Punct, "."}, {Number, "5"},
+		}},
+
+		// A word attached to an operator the formatter does not know is
+		// left alone: it may be part of a name.
+		{"keyword attached to an unknown operator", "[order]", []Token{
+			{Operator, "["}, {Ident, "order"}, {Operator, "]"},
+		}},
+		{"keyword apart from an unknown operator", "[ order ]", []Token{
+			{Operator, "["}, {Keyword, "order"}, {Operator, "]"},
+		}},
+		{"keyword attached to a known operator", "a=null", []Token{
+			{Ident, "a"}, {Operator, "="}, {Keyword, "null"},
+		}},
+
+		// LEFT and RIGHT are functions when a parenthesis follows.
+		{"left function", "left(name, 3)", []Token{
+			{Ident, "left"}, {Punct, "("}, {Ident, "name"}, {Punct, ","}, {Number, "3"}, {Punct, ")"},
+		}},
+		{"right function, with a space", "RIGHT (name", []Token{
+			{Ident, "RIGHT"}, {Punct, "("}, {Ident, "name"},
+		}},
+		{"left join", "left join t", []Token{
+			{Keyword, "left"}, {Keyword, "join"}, {Ident, "t"},
+		}},
+
 		{"statement", "select u.id from users u where u.id = 1", []Token{
 			{Keyword, "select"}, {Ident, "u"}, {Punct, "."}, {Ident, "id"},
 			{Keyword, "from"}, {Ident, "users"}, {Ident, "u"},
@@ -57,6 +94,7 @@ func TestKeywordSet(t *testing.T) {
 		"join", "left", "right", "inner", "outer", "full", "cross", "on",
 		"and", "or", "not", "in", "is", "like", "between",
 		"as", "asc", "desc",
+		"case", "when", "then", "else", "end",
 		"null", "true", "false",
 	}
 	for _, w := range words {

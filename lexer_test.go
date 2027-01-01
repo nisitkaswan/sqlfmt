@@ -158,6 +158,100 @@ func TestLexStringsQuotedIdentsComments(t *testing.T) {
 	}
 }
 
+func TestLexNumbersPlaceholdersOperators(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want []Token
+	}{
+		// Numbers.
+		{"exponent", "1e10", []Token{{Number, "1e10"}}},
+		{"signed exponent", "2.5E-3", []Token{{Number, "2.5E-3"}}},
+		{"hexadecimal", "0xFF", []Token{{Number, "0xFF"}}},
+		{"e without digits is not an exponent", "1e", []Token{{Number, "1"}, {Ident, "e"}}},
+		{"0x without digits is not hexadecimal", "0x", []Token{{Number, "0"}, {Ident, "x"}}},
+
+		// Placeholders and variables are one identifier each.
+		{"numbered placeholder", "$1", []Token{{Ident, "$1"}}},
+		{"named placeholder", ":name", []Token{{Ident, ":name"}}},
+		{"positional placeholder", "?", []Token{{Operator, "?"}}},
+		{"numbered question mark", "?1", []Token{{Ident, "?1"}}},
+		{"variable", "@v", []Token{{Ident, "@v"}}},
+		{"system variable", "@@v", []Token{{Ident, "@@v"}}},
+		{"temporary table", "#t", []Token{{Ident, "#t"}}},
+		{"placeholder named like a keyword", ":limit", []Token{{Ident, ":limit"}}},
+		{"dollar sign inside a name", "v$session", []Token{{Ident, "v$session"}}},
+		{"lone dollar sign", "$ 1", []Token{{Operator, "$"}, {Number, "1"}}},
+
+		// Dollar-quoted strings.
+		{"dollar-quoted string", "$$it's a  body$$", []Token{{StringLit, "$$it's a  body$$"}}},
+		{"tagged dollar-quoted string", "$fn$ select $$ 1 $fn$ x", []Token{
+			{StringLit, "$fn$ select $$ 1 $fn$"}, {Ident, "x"},
+		}},
+		{"empty dollar-quoted string", "$$$$", []Token{{StringLit, "$$$$"}}},
+		{"unterminated dollar quote is not a string", "$$ a", []Token{
+			{Operator, "$"}, {Operator, "$"}, {Ident, "a"},
+		}},
+
+		// An operator is a whole run of operator characters.
+		{"cast", "a::int", []Token{{Ident, "a"}, {Operator, "::"}, {Ident, "int"}}},
+		{"json arrow", "b->>'k'", []Token{{Ident, "b"}, {Operator, "->>"}, {StringLit, "'k'"}}},
+		{"three-character operator", "x<=>y", []Token{{Ident, "x"}, {Operator, "<=>"}, {Ident, "y"}}},
+		{"assignment operator", "b:=3", []Token{{Ident, "b"}, {Operator, ":="}, {Number, "3"}}},
+		{"operator and sign written together", "a=-1", []Token{
+			{Ident, "a"}, {Operator, "=-"}, {Number, "1"},
+		}},
+		{"run stops at a line comment", "a=--c", []Token{
+			{Ident, "a"}, {Operator, "="}, {Comment, "--c"},
+		}},
+		{"run stops at a block comment", "a=/*c*/1", []Token{
+			{Ident, "a"}, {Operator, "="}, {Comment, "/*c*/"}, {Number, "1"},
+		}},
+		{"run stops at a placeholder", "a=:x", []Token{
+			{Ident, "a"}, {Operator, "="}, {Ident, ":x"},
+		}},
+		{"run stops at a variable", "a>=@v", []Token{
+			{Ident, "a"}, {Operator, ">="}, {Ident, "@v"},
+		}},
+		{"brackets are one character each", "arr[1]", []Token{
+			{Ident, "arr"}, {Operator, "["}, {Number, "1"}, {Operator, "]"},
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := Lex(tt.src)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("Lex(%q)\n got: %v\nwant: %v", tt.src, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestLexGlued(t *testing.T) {
+	tests := []struct {
+		src  string
+		want []bool // for each token: did it directly follow the one before?
+	}{
+		{"", nil},
+		{"a", []bool{false}},
+		{"  a", []bool{false}},
+		{"a b", []bool{false, false}},
+		{"a=b", []bool{false, true, true}},
+		{"a =b\tc", []bool{false, false, true, false}},
+		{"a::int", []bool{false, true, true}},
+		{"f(x)\n,y", []bool{false, true, true, true, false, true}},
+	}
+	for _, tt := range tests {
+		var got []bool
+		for _, l := range lex(tt.src) {
+			got = append(got, l.glued)
+		}
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("lex(%q) glued = %v, want %v", tt.src, got, tt.want)
+		}
+	}
+}
+
 // The lexer may only throw away whitespace between tokens. Gluing every
 // token's text back together must give the source, ignoring whitespace.
 func TestLexPreservesText(t *testing.T) {
@@ -172,6 +266,8 @@ func TestLexPreservesText(t *testing.T) {
 		"/* one\ntwo */ \"my col\" , `other col`",
 		"'unterminated",
 		"x /* unterminated",
+		"a::int, b->>'k', $1, :name, @v, 1e10, 0xFF, E'x'",
+		"$fn$ it's  a body $fn$ , $$ x",
 	}
 	for _, src := range sources {
 		var joined strings.Builder
