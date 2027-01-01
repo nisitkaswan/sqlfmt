@@ -1,0 +1,42 @@
+version: "2"
+
+linters:
+  # errcheck, govet, ineffassign, staticcheck, unused.
+  default: standard
+  enable:
+    - bidichk       # invisible Unicode control characters in source
+    - copyloopvar   # redundant loop variable copies
+    - depguard      # the standard-library-only rule, see settings below
+    - dupword       # repeated words in comments and strings
+    - errorlint     # error wrapping and comparison mistakes
+    - gocritic      # a broad set of correctness and style checks
+    - gocyclo       # functions that have grown too complex
+    - godot         # comments end with a full stop
+    - intrange      # integer range loops
+    - misspell      # common spelling mistakes
+    - modernize     # code that newer Go can express more simply
+    - nolintlint    # every nolint directive names a linter and a reason
+    - perfsprint    # fmt.Sprintf where something cheaper would do
+    - prealloc      # slices that could be allocated up front
+    - predeclared   # shadowing of built-in identifiers
+    - revive        # golint's successor: naming and doc comments
+    - unconvert     # conversions that do nothing
+    - unparam       # parameters and results that are never used
+    - usestdlibvars # literals the standard library has a name for
+    - whitespace    # stray blank lines at the start or end of a block
+  settings:
+    depguard:
+      rules:
+        stdlib-only:
+          list-mode: strict
+          allow:
+            - $gostd
+            - github.com/nisitkaswan/sqlfmt
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

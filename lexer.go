@@ -20,91 +20,118 @@ func Lex(src string) []Token {
 
 	i := 0
 	for i < len(runes) {
-		r := runes[i]
-
-		// Each case decides what starts at position i, consumes it, and
-		// leaves i on the first rune after it.
-		switch {
-		case unicode.IsSpace(r):
+		if unicode.IsSpace(runes[i]) {
 			i++
-
-		case r == '\'':
-			start := i
-			i = scanQuoted(runes, i)
-			tokens = append(tokens, Token{Kind: StringLit, Text: string(runes[start:i])})
-
-		// Quoted identifiers: "name" (standard SQL) and `name` (MySQL).
-		case r == '"' || r == '`':
-			start := i
-			i = scanQuoted(runes, i)
-			tokens = append(tokens, Token{Kind: Ident, Text: string(runes[start:i])})
-
-		// Line comment: runs up to, but not including, the newline.
-		case r == '-' && i+1 < len(runes) && runes[i+1] == '-':
-			start := i
-			for i < len(runes) && runes[i] != '\n' {
-				i++
-			}
-			tokens = append(tokens, Token{Kind: Comment, Text: string(runes[start:i])})
-
-		// Block comment: runs through the closing "*/".
-		case r == '/' && i+1 < len(runes) && runes[i+1] == '*':
-			start := i
-			i += 2 // skip "/*" first, so "/*/" is not read as open-then-close
-			for i < len(runes) && !(runes[i] == '*' && i+1 < len(runes) && runes[i+1] == '/') {
-				i++
-			}
-			if i < len(runes) {
-				i += 2 // the closing "*/"
-			}
-			tokens = append(tokens, Token{Kind: Comment, Text: string(runes[start:i])})
-
-		case isIdentStart(r):
-			start := i
-			for i < len(runes) && isIdentPart(runes[i]) {
-				i++
-			}
-			word := string(runes[start:i])
-			kind := Ident
-			if isKeyword(word) {
-				kind = Keyword
-			}
-			tokens = append(tokens, Token{Kind: kind, Text: word})
-
-		case isDigit(r):
-			start := i
-			for i < len(runes) && isDigit(runes[i]) {
-				i++
-			}
-			// A '.' is part of the number only when a digit follows it,
-			// so "3.14" is one Number but "1." is a Number then a Punct.
-			if i+1 < len(runes) && runes[i] == '.' && isDigit(runes[i+1]) {
-				i++ // the '.'
-				for i < len(runes) && isDigit(runes[i]) {
-					i++
-				}
-			}
-			tokens = append(tokens, Token{Kind: Number, Text: string(runes[start:i])})
-
-		case strings.ContainsRune(",();.", r):
-			tokens = append(tokens, Token{Kind: Punct, Text: string(r)})
-			i++
-
-		// Two-character operators must be tried before the default case,
-		// otherwise "<=" would come out as "<" followed by "=".
-		case i+1 < len(runes) && isTwoCharOperator(r, runes[i+1]):
-			tokens = append(tokens, Token{Kind: Operator, Text: string(runes[i : i+2])})
-			i += 2
-
-		default:
-			// One-character operators (= < > + - * / %) and anything
-			// we do not recognise.
-			tokens = append(tokens, Token{Kind: Operator, Text: string(r)})
-			i++
+			continue
 		}
+		kind, end := scanToken(runes, i)
+		tokens = append(tokens, Token{Kind: kind, Text: string(runes[i:end])})
+		i = end
 	}
 
 	return tokens
+}
+
+// scanToken reports the kind of the token that starts at runes[i], which
+// must not be whitespace, and the index just past it. That index is always
+// greater than i.
+func scanToken(runes []rune, i int) (Kind, int) {
+	r := runes[i]
+
+	// next is the rune after r, or 0 at the end of the input.
+	var next rune
+	if i+1 < len(runes) {
+		next = runes[i+1]
+	}
+
+	switch {
+	case r == '\'':
+		return StringLit, scanQuoted(runes, i)
+
+	// Quoted identifiers: "name" (standard SQL) and `name` (MySQL).
+	case r == '"' || r == '`':
+		return Ident, scanQuoted(runes, i)
+
+	// Comments are tried before operators, otherwise "--" and "/*" would
+	// come out as two one-character operators.
+	case r == '-' && next == '-':
+		return Comment, scanLineComment(runes, i)
+
+	case r == '/' && next == '*':
+		return Comment, scanBlockComment(runes, i)
+
+	case isIdentStart(r):
+		end := scanWord(runes, i)
+		if isKeyword(string(runes[i:end])) {
+			return Keyword, end
+		}
+		return Ident, end
+
+	case isDigit(r):
+		return Number, scanNumber(runes, i)
+
+	case strings.ContainsRune(",();.", r):
+		return Punct, i + 1
+
+	// Two-character operators are tried before one-character ones,
+	// otherwise "<=" would come out as "<" followed by "=".
+	case isTwoCharOperator(r, next):
+		return Operator, i + 2
+
+	default:
+		// One-character operators (= < > + - * / %) and anything we do
+		// not recognise.
+		return Operator, i + 1
+	}
+}
+
+// scanWord scans the word that starts at runes[i] and returns the index
+// just past it.
+func scanWord(runes []rune, i int) int {
+	for i < len(runes) && isIdentPart(runes[i]) {
+		i++
+	}
+	return i
+}
+
+// scanNumber scans the number that starts at runes[i] and returns the index
+// just past it. A dot is part of the number only when a digit follows it, so
+// "3.14" is one number but "1." is a number followed by a dot.
+func scanNumber(runes []rune, i int) int {
+	for i < len(runes) && isDigit(runes[i]) {
+		i++
+	}
+	if i+1 < len(runes) && runes[i] == '.' && isDigit(runes[i+1]) {
+		i++ // the dot
+		for i < len(runes) && isDigit(runes[i]) {
+			i++
+		}
+	}
+	return i
+}
+
+// scanLineComment scans the "--" comment that starts at runes[i] and returns
+// the index just past it. The comment runs up to, but does not include, the
+// newline.
+func scanLineComment(runes []rune, i int) int {
+	for i < len(runes) && runes[i] != '\n' {
+		i++
+	}
+	return i
+}
+
+// scanBlockComment scans the "/*" comment that starts at runes[i] and
+// returns the index just past its closing "*/". If that is missing, the
+// comment runs to the end of input.
+func scanBlockComment(runes []rune, i int) int {
+	i += 2 // the opening "/*", skipped first so "/*/" does not close itself
+	for i < len(runes) {
+		if runes[i] == '*' && i+1 < len(runes) && runes[i+1] == '/' {
+			return i + 2
+		}
+		i++
+	}
+	return i
 }
 
 // scanQuoted scans a quoted token that opens at runes[i] and returns the
